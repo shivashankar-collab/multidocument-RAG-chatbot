@@ -20,6 +20,18 @@ class StreamlitSmokeTests(unittest.TestCase):
         self.assertIn("seven days. [1]", main.extractive_answer("Refunds", hits))
         self.assertEqual(main.hybrid_search("Mars", v, index, 5, 0), [])
 
+    def test_section_spans_chunks(self):
+        text = ("TECHNICAL SKILLS\n• Languages: Scala,\nKotlin\n"
+                "• Tools: Podman, Terraform\nPROJECTS\nA separate project.")
+        data = (("example.txt", text.encode()),)
+        vector, index, _, _ = main.build_indexes(data, "Keyword", "", "", 40, 8)
+        for question in ("technical skills", "what are the technical skills in this document"):
+            hits = main.hybrid_search(question, vector, index, 5, 0)
+            answer = main.extractive_answer(question, hits)
+            self.assertIn("Scala, Kotlin", answer)
+            self.assertIn("Podman, Terraform", answer)
+            self.assertNotIn("PROJECTS", answer)
+
     def test_bad_overlap(self):
         with self.assertRaises(ValueError):
             main.split_documents([], 200, 200, "")

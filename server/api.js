@@ -1,3 +1,4 @@
+import { headingOnly, sectionSources, sectionAnswer } from "./sections.js";
 import { validGeneration, indexSections, retrieve, respond } from "./rag.js";
 
 const idPattern = /^[0-9a-f-]{36}$/;
@@ -232,6 +233,48 @@ async function ask(req, stmt, owner, env) {
   return json(turn, 201);
 }
 
+// Repair the old heading-only display on read without changing stored turns.
+// Only read documents already cited by this owner. Never expand the chat scope.
+async function presentHistory(rows, stmt, owner) {
+  const turns = rows.map((t) => ({
+    ...t,
+    scope: JSON.parse(t.scope),
+    sources: JSON.parse(t.sources),
+  }));
+  const broken = turns.filter(
+    (t) =>
+      ["excerpts", "fallback"].includes(t.mode) &&
+      t.sources.length === 1 &&
+      headingOnly(t.sources[0].quote, t.question),
+  );
+  if (!broken.length) return turns;
+  const ids = [...new Set(broken.map((t) => t.sources[0].doc))];
+  const { results } = await stmt(
+    "SELECT id,name,passages FROM documents WHERE owner=? AND id IN (SELECT value FROM json_each(?))",
+    owner,
+    JSON.stringify(ids),
+  ).all();
+  const docs = new Map(
+    results.map((d) => [d.id, { ...d, passages: JSON.parse(d.passages) }]),
+  );
+  const cache = new Map();
+  for (const turn of broken) {
+    const doc = docs.get(turn.sources[0].doc);
+    if (!doc || !turn.scope.includes(doc.id)) continue;
+    const key = doc.id + turn.question;
+    if (!cache.has(key))
+      cache.set(key, sectionSources([doc], turn.question, 5));
+    const sources = cache.get(key);
+    if (sources?.length)
+      Object.assign(turn, {
+        sources,
+        answer: sectionAnswer(sources),
+        mode: "section",
+      });
+  }
+  return turns;
+}
+
 export async function api(req, env, owner) {
   try {
     const { pathname } = new URL(req.url);
@@ -336,13 +379,7 @@ export async function api(req, env, owner) {
         id,
       ).all();
       requireThat(results.length, 404, "Chat not found.");
-      return json({
-        turns: results.map((t) => ({
-          ...t,
-          scope: JSON.parse(t.scope),
-          sources: JSON.parse(t.sources),
-        })),
-      });
+      return json({ turns: await presentHistory(results, stmt, owner) });
     }
     if (kind === "chats" && method === "DELETE") {
       await stmt("DELETE FROM turns WHERE owner=? AND chat=?", owner, id).run();

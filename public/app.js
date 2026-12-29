@@ -418,9 +418,15 @@ function library() {
   );
 }
 for (const id of ["library", "sources", "scope"]) $(id).onclick = library;
+function sourceRange(source) {
+  return source.endN && source.endN !== source.n
+    ? "Passages " + source.n + "–" + source.endN
+    : "Passage " + source.n;
+}
+
 function passage(source, quote = "") {
   const group = node("div");
-  group.append(node("p", "small", source.loc + " · Passage " + source.n));
+  group.append(node("p", "small", source.loc + " · " + sourceRange(source)));
   const text = node("div", "passage");
   const pos = quote ? source.text.indexOf(quote) : -1;
   if (pos < 0) text.textContent = source.text;
@@ -480,6 +486,7 @@ function turnView(t) {
   mark.src = "/favicon.svg";
   mark.alt = "";
   const labels = {
+    section: "Document section",
     excerpts: "Source excerpts",
     generated: "Hugging Face",
     local: "On-device AI",
@@ -488,25 +495,39 @@ function turnView(t) {
   };
   head.append(mark, "Folio", node("span", "", labels[t.mode] || ""));
   const answer = node("div", "answer");
-  const parts = t.answer.split(/(\[\d+\])/g);
-  const excerpts = ["fallback", "excerpts"].includes(t.mode);
-  for (const part of parts) {
-    const index = Number(part.slice(1, -1)) - 1;
-    if (/^\[\d+\]$/.test(part) && t.sources[index]) {
-      const s = t.sources[index];
-      const b = button(
-        null,
-        String(index + 1),
-        () => citation(s, excerpts),
-        "cite",
-      );
-      b.title = s.name + " · " + s.loc;
-      b.setAttribute(
-        "aria-label",
-        "Read source " + (index + 1) + ", " + s.name,
-      );
-      answer.append(b);
-    } else answer.append(part);
+  const excerpts = ["section", "fallback", "excerpts"].includes(t.mode);
+  const reference = (s, index) => {
+    const b = button(
+      null,
+      String(index + 1),
+      () => citation(s, excerpts),
+      "cite",
+    );
+    b.title = s.name + " · " + s.loc + " · " + sourceRange(s);
+    b.setAttribute("aria-label", "Read source " + (index + 1) + ", " + s.name);
+    return b;
+  };
+  if (t.mode === "section") {
+    const multiple = new Set(t.sources.map((s) => s.doc)).size > 1;
+    for (const [index, s] of t.sources.entries()) {
+      if (multiple) answer.append(node("h3", "source-name", s.name));
+      for (const item of s.items) {
+        const row = node("div", "section-item");
+        const labelled = item.match(/^([^:：]{1,65})[:：]\s+(.+)$/u);
+        if (labelled)
+          row.append(node("strong", "", labelled[1]), node("br"), labelled[2]);
+        else row.append(item);
+        row.append(" ", reference(s, index));
+        answer.append(row);
+      }
+    }
+  } else {
+    for (const part of t.answer.split(/(\[\d+\])/g)) {
+      const index = Number(part.slice(1, -1)) - 1;
+      if (/^\[\d+\]$/.test(part) && t.sources[index])
+        answer.append(reference(t.sources[index], index));
+      else answer.append(part);
+    }
   }
   const refs = node("div", "refs");
   t.sources.forEach((s, i) =>
@@ -551,8 +572,8 @@ function plainTurn(t) {
         s.name +
         " · " +
         s.loc +
-        " · Passage " +
-        s.n +
+        " · " +
+        sourceRange(s) +
         "\n" +
         s.text,
     ),
@@ -619,7 +640,7 @@ async function ask(question) {
       limit,
       useAI: canGenerate && mode === "hosted",
     });
-    if (mode === "local" && t.sources.length) {
+    if (mode === "local" && t.mode !== "section" && t.sources.length) {
       progress("Writing an answer on this device…");
       try {
         await localGeneration(t);

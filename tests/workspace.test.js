@@ -212,3 +212,101 @@ test("text ingestion and error messages", async () => {
     /Choose/,
   );
 });
+
+test("section answers collect wrapped rows across overlapping chunks, not just a heading", async () => {
+  const db = database(),
+    call = request(db);
+  const text = [
+    "Background and context. ".repeat(37),
+    "TECHNICAL SKILLS ",
+    "•   Languages:   Kotlin, Ruby,",
+    "TypeScript, Swift, C#",
+    "•   Data storage:   Structured Query Language",
+    "(SQL)",
+    "•   Infrastructure:   Podman, Terraform",
+    "WORK EXPERIENCE",
+    "•   A different technology from a previous job",
+  ].join("\n");
+  const { document } = await call("documents", file(text));
+  assert.ok(document.count >= 2);
+  let chat;
+  for (const question of [
+    "technical skills",
+    "what are the technical skills in this document",
+    "List the skills mentioned in my resume.",
+  ]) {
+    const t = await call("chat", { question, scope: [document.id], chat });
+    chat = t.chat;
+    assert.equal(t.mode, "section");
+    assert.equal(t.sources[0].items.length, 3);
+    assert.equal(t.sources[0].endN, 2);
+    assert.match(t.answer, /Kotlin, Ruby, TypeScript, Swift, C#/);
+    assert.equal(t.answer.split("Swift").length, 2);
+    assert.match(t.answer, /Structured Query Language \(SQL\)/);
+    assert.match(t.answer, /Podman, Terraform/);
+    assert.doesNotMatch(
+      t.answer,
+      /Background|TECHNICAL SKILLS|WORK EXPERIENCE|previous job/,
+    );
+  }
+  db.close();
+});
+
+test("old heading-only chat entries show corrected results on read, without rewriting history", async () => {
+  const db = database(),
+    call = request(db);
+  const { document } = await call(
+    "documents",
+    file("Technical Skills\nLanguages: Rust, Go\nProjects\nChat service"),
+  );
+  const t = await call("chat", {
+    question: "technical skills",
+    scope: [document.id],
+  });
+  const old = [{ doc: document.id, quote: "TECHNICAL SKILLS", n: 1 }];
+  db.prepare("UPDATE turns SET answer=?,mode=?,sources=? WHERE id=?")
+    .bind("TECHNICAL SKILLS [1]", "excerpts", JSON.stringify(old), t.id)
+    .run();
+  const result = await call("chats/" + t.chat);
+  assert.match(result.turns[0].answer, /Rust, Go/);
+  assert.doesNotMatch(result.turns[0].answer, /Projects/);
+  assert.equal(
+    db.prepare("SELECT answer FROM turns WHERE id=?").bind(t.id).first().answer,
+    "TECHNICAL SKILLS [1]",
+  );
+  db.close();
+});
+
+test("empty headings do not masquerade as evidence, and requests for specific fields stay narrow", () => {
+  const blank = source(
+    "empty",
+    "TECHNICAL SKILLS\nEDUCATION\nDegree in biology",
+  );
+  assert.deepEqual(retrieve([blank], "technical skills"), []);
+  const cv = source(
+    "cv",
+    "TECHNICAL SKILLS\n• Programming languages: Ada,\nDart\n• Frameworks: Flutter\nEDUCATION\nHistory",
+  );
+  assert.deepEqual(
+    retrieve([cv], "What programming languages are listed?")[0].items,
+    ["Ada, Dart"],
+  );
+  assert.deepEqual(retrieve([cv], "Education")[0].items, ["History"]);
+});
+
+test("section answers preserve distinct files and page references", async () => {
+  const a = source(
+    "first",
+    "## Requirements\n- Valid ID\n- Reference letter\n## Benefits\nParking",
+  );
+  const b = source(
+    "second",
+    "REQUIREMENTS\n• Driving licence\nBENEFITS\nMeals",
+  );
+  const hits = retrieve([a, b], "List requirements");
+  const r = await respond(hits, "List requirements", "", {}, false);
+  assert.equal(hits.length, 2);
+  assert.match(r.answer, /Valid ID \[1\]/);
+  assert.match(r.answer, /Driving licence \[2\]/);
+  assert.doesNotMatch(r.answer, /Parking|Meals/);
+});

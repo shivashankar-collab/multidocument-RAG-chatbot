@@ -88,10 +88,11 @@ class SearchHit:
 
 
 class KeywordIndex:
-    def __init__(self, documents: list[Document]) -> None:
+    def __init__(self, documents: list[Document], pages: list[Document] | None = None) -> None:
         if BM25Plus is None:
             raise RuntimeError("rank-bm25 is not installed.")
         self.documents = documents
+        self.pages = pages or documents
         self.tokens = [tokenize(doc.page_content) for doc in documents]
         self.index = BM25Plus(self.tokens, delta=0) if any(self.tokens) else None
 
@@ -450,6 +451,52 @@ def similarity_to_relevance(distance: float) -> float:
     return 1.0 / (1.0 + max(distance, 0.0))
 
 
+def section_hits(question: str, pages: list[Document]) -> list[SearchHit] | None:
+    """Use intact pages to answer section lookups, including across chunk boundaries."""
+    skip = set("list show me what are is the from in this document resume cv please all mentioned give tell his her their file my".split())
+    target = " ".join(t for t in tokenize(question) if t not in skip)
+    if not target or len(target) > 80:
+        return None
+    labels = {target}
+    if target in {"technical skills", "skills", "tech stack", "core skills"}:
+        labels.update(("technical skills", "skills", "tech stack", "core skills"))
+
+    found = False
+    hits = []
+    for page in pages:
+        body = []
+        active = False
+        title = ""
+        for raw in page.page_content.splitlines():
+            line = " ".join(raw.split())
+            if not line:
+                continue
+            label, sep, value = line.partition(":")
+            if not active:
+                if " ".join(tokenize(label)) not in labels:
+                    continue
+                active = found = True
+                title = label.strip("# ")
+                if sep and value.strip():
+                    body.append(value.strip())
+                continue
+            if (re.fullmatch(r"[A-Z][A-Z &/-]{3,}", line) or line.startswith("#")
+                    or line.lower().rstrip(":") in {"education", "projects", "experience",
+                        "work experience", "certifications", "summary", "achievements"}):
+                break
+            if body and not sep and not re.match(r"^[•●▪*-]\s*", line):
+                body[-1] += " " + line
+            else:
+                body.append(line.lstrip("•●▪*- "))
+        if body:
+            section = Document(
+                page_content="\n".join(body)[:6000],
+                metadata={**page.metadata, "section": title},
+            )
+            hits.append(SearchHit(section, 1.0, 0.0, 1.0))
+    return hits if found else None
+
+
 def hybrid_search(
     query: str,
     vector_store,
@@ -457,6 +504,9 @@ def hybrid_search(
     top_k: int,
     vector_weight: float,
 ) -> list[SearchHit]:
+    sections = section_hits(query, keyword_index.pages)
+    if sections is not None:
+        return sections[:top_k]
     if vector_store is None:
         return [SearchHit(doc, score, 0.0, score) for doc, score in keyword_index.search(query, top_k)]
     vector_raw = vector_store.similarity_search_with_score(query, k=max(top_k * 3, 8))
@@ -502,6 +552,8 @@ def source_label(doc: Document) -> str:
         return f"{source}, page {doc.metadata['page']}"
     if "slide" in doc.metadata:
         return f"{source}, slide {doc.metadata['slide']}"
+    if "section" in doc.metadata:
+        return f"{source}, {doc.metadata['section']}"
     return f"{source}, chunk {doc.metadata.get('chunk_number', '?')}"
 
 
@@ -569,6 +621,12 @@ def split_sentences(text: str) -> list[str]:
 
 
 def extractive_answer(question: str, hits: list[SearchHit], max_sentences: int = 5) -> str:
+    if hits and all(hit.document.metadata.get("section") for hit in hits):
+        return "\n".join(
+            f"• {row} [{number}]"
+            for number, hit in enumerate(hits, 1)
+            for row in hit.document.page_content.splitlines()
+        )
     query_tokens = content_tokens(question)
     candidates: list[tuple[float, int, str]] = []
 
@@ -700,7 +758,7 @@ def build_indexes(
             vector_store = build_vector_store(chunks, embeddings, backend)
         except Exception:
             errors.append("Vector search unavailable. Using BM25 keyword search.")
-    keyword_index = KeywordIndex(chunks)
+    keyword_index = KeywordIndex(chunks, documents)
     return vector_store, keyword_index, chunks, errors
 
 

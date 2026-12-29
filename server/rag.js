@@ -1,3 +1,4 @@
+import { sectionAnswer, sectionSources, headingOnly } from "./sections.js";
 import { model } from "./model.bundle.js";
 
 const ignored = new Set(
@@ -133,6 +134,8 @@ function choose(candidates, limit, diverse) {
 }
 
 export function retrieve(docs, question, previous = "", limit = 5) {
+  const sections = sectionSources(docs, question, limit);
+  if (sections !== null) return sections;
   const passages = docs.flatMap((doc) =>
     doc.passages.map((p) => ({ ...p, doc: doc.id, name: doc.name })),
   );
@@ -187,6 +190,7 @@ export function retrieve(docs, question, previous = "", limit = 5) {
     const sentences = lines(p.text);
     for (const [i, sentence] of sentences.entries()) {
       if (wide && sentence.length < 20 && sentences.length > 1) continue;
+      if (headingOnly(sentence, question)) continue;
       const words = new Set(terms(sentence));
       const matched = [...query].filter((t) => words.has(t)).length;
       const direct = [...primary].filter((t) => words.has(t)).length;
@@ -269,6 +273,8 @@ export async function respond(
         "I couldn’t find enough evidence in the selected documents. Try a specific name or phrase, or add a related file.",
       mode: "unanswered",
     };
+  if (sources[0].items)
+    return { answer: sectionAnswer(sources), mode: "section" };
   const extracted = sources
     .map((s, i) => s.quote + " [" + (i + 1) + "]")
     .join("\n\n");
