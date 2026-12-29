@@ -19,14 +19,9 @@ except ImportError:
     from langchain.text_splitter import RecursiveCharacterTextSplitter
 
 try:
-    from langchain_huggingface import HuggingFaceEmbeddings, HuggingFaceEndpoint
+    from langchain_huggingface import HuggingFaceEmbeddings
 except ImportError:
-    try:
-        from langchain_community.embeddings import HuggingFaceEmbeddings
-        from langchain_community.llms import HuggingFaceEndpoint
-    except ImportError:
-        HuggingFaceEmbeddings = None
-        HuggingFaceEndpoint = None
+    HuggingFaceEmbeddings = None
 
 try:
     from langchain_community.vectorstores import FAISS
@@ -42,20 +37,14 @@ except ImportError:
         Chroma = None
 
 try:
-    from langchain_community.document_loaders import (
-        Docx2txtLoader,
-        PyPDFLoader,
-        UnstructuredPowerPointLoader,
-    )
+    from langchain_community.document_loaders import UnstructuredPowerPointLoader
 except ImportError:
-    Docx2txtLoader = None
-    PyPDFLoader = None
     UnstructuredPowerPointLoader = None
 
 try:
-    from rank_bm25 import BM25Okapi
+    from rank_bm25 import BM25Plus
 except ImportError:
-    BM25Okapi = None
+    BM25Plus = None
 
 try:
     from unstructured.partition.auto import partition
@@ -68,9 +57,9 @@ DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-mpnet-base-v2"
 DEFAULT_RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 DEFAULT_TOKENIZER_MODEL = "sentence-transformers/all-mpnet-base-v2"
 DEFAULT_LLM_MODEL = "Qwen/Qwen3-8B"
-DEFAULT_HF_PROVIDER = "nscale"
+DEFAULT_HF_PROVIDER = "auto"
 DEFAULT_CONTEXT_TOKEN_BUDGET = 6_000
-READABLE_TEXT_MIN_CHARS = 40
+READABLE_TEXT_MIN_CHARS = 1
 SUPPORTED_FILE_TYPES = [
     "pdf",
     "docx",
@@ -100,14 +89,16 @@ class SearchHit:
 
 class KeywordIndex:
     def __init__(self, documents: list[Document]) -> None:
-        if BM25Okapi is None:
+        if BM25Plus is None:
             raise RuntimeError("rank-bm25 is not installed.")
         self.documents = documents
         self.tokens = [tokenize(doc.page_content) for doc in documents]
-        self.index = BM25Okapi(self.tokens)
+        self.index = BM25Plus(self.tokens, delta=0) if any(self.tokens) else None
 
     def search(self, query: str, limit: int) -> list[tuple[Document, float]]:
-        scores = self.index.get_scores(tokenize(query))
+        if self.index is None:
+            return []
+        scores = self.index.get_scores(list(content_tokens(query)))
         ranked = sorted(enumerate(scores), key=lambda item: item[1], reverse=True)
         return [
             (self.documents[index], float(score))
@@ -117,7 +108,7 @@ class KeywordIndex:
 
 
 def tokenize(text: str) -> list[str]:
-    return re.findall(r"[a-zA-Z0-9]+", text.lower())
+    return re.findall(r"[^\W_]+", text.lower())
 
 
 def content_tokens(text: str) -> set[str]:
@@ -155,7 +146,7 @@ def content_tokens(text: str) -> set[str]:
         "why",
         "with",
     }
-    return {token for token in tokenize(text) if len(token) > 2 and token not in stopwords}
+    return {token for token in tokenize(text) if len(token) >= 2 and token not in stopwords}
 
 
 @st.cache_resource(show_spinner=False)
@@ -264,36 +255,43 @@ def load_with_unstructured(path: Path, source_name: str, file_id: str) -> list[D
 
 
 def load_pdf(path: Path, source_name: str, file_id: str) -> list[Document]:
-    if PyPDFLoader is None:
-        raise RuntimeError("PyPDFLoader is unavailable. Install langchain-community and pypdf.")
-    docs = PyPDFLoader(str(path)).load()
-    for doc in docs:
-        doc.metadata.update(
-            {
-                "source": source_name,
-                "file_id": file_id,
-                "page": doc.metadata.get("page", 0) + 1,
-                "type": "pdf",
-                "extraction_method": "pypdf",
-            }
-        )
+    from pypdf import PdfReader
+
+    docs = [
+        Document(page_content=page.extract_text() or "", metadata={
+            "source": source_name, "file_id": file_id, "page": number,
+            "type": "pdf", "extraction_method": "pypdf",
+        }) for number, page in enumerate(PdfReader(path).pages, 1)
+    ]
     return ensure_readable_documents(docs, source_name)
 
 
 def load_docx(path: Path, source_name: str, file_id: str) -> list[Document]:
-    if Docx2txtLoader is None:
-        raise RuntimeError("Docx2txtLoader is unavailable. Install langchain-community and docx2txt.")
-    docs = Docx2txtLoader(str(path)).load()
-    for doc in docs:
-        doc.metadata.update(
-            {
-                "source": source_name,
-                "file_id": file_id,
-                "type": "docx",
-                "extraction_method": "docx2txt",
-            }
-        )
-    return ensure_readable_documents(docs, source_name)
+    import docx2txt
+
+    doc = Document(page_content=docx2txt.process(str(path)), metadata={
+        "source": source_name, "file_id": file_id, "type": "docx",
+        "extraction_method": "docx2txt",
+    })
+    return ensure_readable_documents([doc], source_name)
+
+
+def load_xlsx(path: Path, source_name: str, file_id: str) -> list[Document]:
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        docs = []
+        for sheet in workbook:
+            rows = (" | ".join(str(v) if v is not None else "" for v in row)
+                    for row in sheet.iter_rows(values_only=True))
+            docs.append(Document(page_content="\n".join(rows), metadata={
+                "source": source_name, "file_id": file_id, "sheet": sheet.title,
+                "type": "xlsx", "extraction_method": "openpyxl",
+            }))
+        return ensure_readable_documents(docs, source_name)
+    finally:
+        workbook.close()
 
 
 def load_pptx(path: Path, source_name: str, file_id: str) -> list[Document]:
@@ -358,6 +356,7 @@ def load_document(uploaded_file) -> list[Document]:
         loader_errors: list[str] = []
         specialized_loaders = {
             ".pdf": load_pdf,
+            ".xlsx": load_xlsx,
             ".docx": load_docx,
             ".pptx": load_pptx,
             ".ppt": load_ppt,
@@ -390,6 +389,8 @@ def split_documents(
     chunk_overlap: int,
     tokenizer_model: str,
 ) -> list[Document]:
+    if not 0 <= chunk_overlap < chunk_size:
+        raise ValueError("Overlap must be smaller than the chunk size.")
     tokenizer = get_tokenizer(tokenizer_model)
     splitter_kwargs = {
         "chunk_size": chunk_size,
@@ -456,6 +457,8 @@ def hybrid_search(
     top_k: int,
     vector_weight: float,
 ) -> list[SearchHit]:
+    if vector_store is None:
+        return [SearchHit(doc, score, 0.0, score) for doc, score in keyword_index.search(query, top_k)]
     vector_raw = vector_store.similarity_search_with_score(query, k=max(top_k * 3, 8))
     keyword_raw = keyword_index.search(query, limit=max(top_k * 3, 8))
 
@@ -493,6 +496,8 @@ def hybrid_search(
 
 def source_label(doc: Document) -> str:
     source = doc.metadata.get("source", "Unknown source")
+    if "sheet" in doc.metadata:
+        return f"{source}, sheet {doc.metadata['sheet']}"
     if "page" in doc.metadata:
         return f"{source}, page {doc.metadata['page']}"
     if "slide" in doc.metadata:
@@ -553,13 +558,13 @@ def rerank_hits(
 
 
 def split_sentences(text: str) -> list[str]:
-    normalized = re.sub(r"\s+", " ", text).strip()
+    normalized = re.sub(r"[^\S\n]+", " ", text).strip()
     if not normalized:
         return []
     return [
         sentence.strip()
         for sentence in re.split(r"(?<=[.!?])\s+|\n+", normalized)
-        if len(sentence.strip()) > 20
+        if sentence.strip()
     ]
 
 
@@ -573,7 +578,7 @@ def extractive_answer(question: str, hits: list[SearchHit], max_sentences: int =
             lexical_overlap = len(query_tokens & sentence_tokens)
             semantic_score = hit.rerank_score if hit.rerank_score is not None else hit.score
             score = lexical_overlap + float(semantic_score)
-            if lexical_overlap > 0 or citation_number <= 2:
+            if lexical_overlap > 0:
                 candidates.append((score, citation_number, sentence))
 
     if not candidates:
@@ -600,22 +605,9 @@ def fallback_answer(question: str, hits: list[SearchHit], reason: str | None = N
     if not hits:
         return "I could not find relevant content in the uploaded documents."
 
-    lines = [extractive_answer(question, hits), ""]
-    if reason:
-        lines.extend([f"Hosted Hugging Face generation is unavailable, so this answer uses extractive retrieval: {reason}", ""])
-    else:
-        lines.extend(
-            [
-                "Set `HUGGINGFACEHUB_API_TOKEN` to enable generative answers. "
-                "Without it, answers are extracted directly from the retrieved document text.",
-                "",
-            ]
-        )
-
-    for number, hit in enumerate(hits, start=1):
-        snippet = re.sub(r"\s+", " ", hit.document.page_content).strip()
-        lines.append(f"[{number}] {snippet[:700]}")
-    return "\n\n".join(lines)
+    answer = extractive_answer(question, hits)
+    explanation = reason or "Showing excerpts with source numbers."
+    return f"{answer}\n\n{explanation}"
 
 
 def get_huggingface_token() -> str | None:
@@ -638,7 +630,7 @@ def generate_answer(
     max_context_tokens: int,
 ) -> str:
     token = get_huggingface_token()
-    if not token or HuggingFaceEndpoint is None:
+    if not token or not model_id or not hits:
         return fallback_answer(question, hits)
 
     prompt = f"""
@@ -659,21 +651,22 @@ Answer:
 """.strip()
 
     try:
-        llm = HuggingFaceEndpoint(
-            repo_id=model_id,
-            provider=provider or None,
-            huggingfacehub_api_token=token,
-            temperature=0.2,
-            max_new_tokens=700,
-            task="text-generation",
+        from huggingface_hub import InferenceClient
+
+        client = InferenceClient(provider=provider or "auto", api_key=token, timeout=30)
+        result = client.chat_completion(
+            model=model_id, messages=[{"role": "user", "content": prompt}],
+            temperature=0.2, max_tokens=700,
         )
-        response = llm.invoke(prompt)
-        return str(response).strip()
-    except Exception as exc:
-        return fallback_answer(question, hits, str(exc))
+        answer = result.choices[0].message.content.strip()
+        refs = re.findall(r"\[(\d+)\]", answer)
+        if refs and all(1 <= int(ref) <= len(hits) for ref in refs):
+            return answer
+    except Exception:
+        pass
+    return fallback_answer(question, hits, "Generation unavailable. Showing source excerpts.")
 
 
-@st.cache_resource(show_spinner=False)
 def build_indexes(
     file_payloads: tuple[tuple[str, bytes], ...],
     backend: str,
@@ -700,8 +693,13 @@ def build_indexes(
         raise RuntimeError("No readable documents were uploaded. " + " ".join(errors))
 
     chunks = split_documents(documents, chunk_size, chunk_overlap, tokenizer_model)
-    embeddings = make_embeddings(embedding_model)
-    vector_store = build_vector_store(chunks, embeddings, backend)
+    vector_store = None
+    if backend != "Keyword":
+        try:
+            embeddings = make_embeddings(embedding_model)
+            vector_store = build_vector_store(chunks, embeddings, backend)
+        except Exception:
+            errors.append("Vector search unavailable. Using BM25 keyword search.")
     keyword_index = KeywordIndex(chunks)
     return vector_store, keyword_index, chunks, errors
 
@@ -728,7 +726,7 @@ def render_sources(hits: list[SearchHit]) -> None:
                 score_parts.append(f"{token_count} tokens")
             score_parts.append(f"Chunk {hit.document.metadata.get('chunk_number', '?')}")
             st.caption(" | ".join(score_parts))
-            st.write(hit.document.page_content)
+            st.text(hit.document.page_content)
 
 
 def render_extracted_text_preview(chunks: list[Document]) -> None:
@@ -747,6 +745,7 @@ def render_extracted_text_preview(chunks: list[Document]) -> None:
             st.text_area(
                 source,
                 value=preview[:8_000],
+                key="preview_" + source,
                 height=220,
                 disabled=True,
             )
@@ -755,33 +754,23 @@ def render_extracted_text_preview(chunks: list[Document]) -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title=APP_TITLE, page_icon="RAG", layout="wide")
-    
-    # Inject Vercel Speed Insights for performance monitoring
-    # This script injects the Speed Insights tracking when deployed on Vercel
-    speed_insights_script = """
-        <script>
-            window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };
-        </script>
-        <script defer src="/_vercel/speed-insights/script.js"></script>
-    """
-    st.components.v1.html(speed_insights_script, height=0)
-    
+    st.set_page_config(page_title=APP_TITLE, page_icon="📚", layout="wide")
     st.title(APP_TITLE)
-
     with st.sidebar:
-        st.header("Index")
-        backend = st.radio("Vector database", ["FAISS", "ChromaDB"], horizontal=True)
-        embedding_model = st.text_input("Embedding model", DEFAULT_EMBEDDING_MODEL)
-        tokenizer_model = st.text_input("Tokenizer model", DEFAULT_TOKENIZER_MODEL)
-        llm_model = st.text_input("Hugging Face LLM", DEFAULT_LLM_MODEL)
-        hf_provider = st.text_input("Hugging Face provider", DEFAULT_HF_PROVIDER)
+        st.header("Retrieval")
+        backend = st.radio("Search", ["Keyword", "FAISS", "ChromaDB"], horizontal=True)
+        advanced = backend != "Keyword"
+        embedding_model = st.text_input("Embedding model", DEFAULT_EMBEDDING_MODEL) if advanced else ""
+        tokenizer_model = st.text_input("Tokenizer model", DEFAULT_TOKENIZER_MODEL) if advanced else ""
+        generate = st.checkbox("Send matching passages to Hugging Face", value=False)
+        llm_model = st.text_input("Hugging Face LLM", DEFAULT_LLM_MODEL) if generate else ""
+        hf_provider = st.text_input("Hugging Face provider", DEFAULT_HF_PROVIDER) if generate else ""
         top_k = st.slider("Sources to retrieve", 2, 12, 5)
-        use_reranker = st.checkbox("Use reranker for accuracy", value=True)
-        reranker_model = st.text_input("Reranker model", DEFAULT_RERANKER_MODEL)
+        use_reranker = advanced and st.checkbox("Use reranker for accuracy", value=True)
+        reranker_model = st.text_input("Reranker model", DEFAULT_RERANKER_MODEL) if use_reranker else ""
         vector_weight = st.slider("Vector vs keyword weight", 0.0, 1.0, 0.65, 0.05)
-        chunk_size = st.slider("Chunk size in tokens", 200, 1_500, 700, 50)
-        chunk_overlap = st.slider("Chunk overlap in tokens", 0, 300, 100, 25)
+        chunk_size = st.slider("Chunk size (tokens with tokenizer, else characters)", 200, 1_500, 700, 50)
+        chunk_overlap = st.slider("Chunk overlap", 0, min(300, chunk_size - 25), 100, 25)
         max_context_tokens = st.slider(
             "Max context tokens",
             1_000,
@@ -797,27 +786,28 @@ def main() -> None:
     )
 
     if not uploaded_files:
-        st.info("Upload one or more documents to build a searchable knowledge base.")
+        for key in ("index_key", "index_data", "messages"):
+            st.session_state.pop(key, None)
+        st.info("Upload documents to start. Keyword search runs without model downloads.")
         return
 
     file_payloads = tuple((file.name, file.getvalue()) for file in uploaded_files)
-    selected_backend = "FAISS" if backend == "FAISS" else "Chroma"
+    fingerprints = tuple((name, hashlib.sha256(data).digest()) for name, data in file_payloads)
+    index_key = (fingerprints, backend, embedding_model, tokenizer_model, chunk_size, chunk_overlap)
+    if st.session_state.get("index_key") != index_key:
+        with st.spinner("Reading documents and building the index..."):
+            try:
+                st.session_state.index_data = build_indexes(
+                    file_payloads, backend, embedding_model, tokenizer_model, chunk_size, chunk_overlap,
+                )
+            except Exception as exc:
+                st.error(str(exc))
+                st.stop()
+            st.session_state.index_key = index_key
+            st.session_state.messages = []
+    vector_store, keyword_index, chunks, errors = st.session_state.index_data
 
-    with st.spinner("Reading documents and building hybrid index..."):
-        try:
-            vector_store, keyword_index, chunks, errors = build_indexes(
-                file_payloads,
-                selected_backend,
-                embedding_model,
-                tokenizer_model,
-                chunk_size,
-                chunk_overlap,
-            )
-        except Exception as exc:
-            st.error(str(exc))
-            st.stop()
-
-    st.success(f"Extracted text and indexed {len(uploaded_files)} file(s) into {len(chunks)} chunks.")
+    st.success(f"Extracted text and indexed {len({c.metadata['file_id'] for c in chunks})} file(s) into {len(chunks)} chunks.")
     st.caption("Answers are generated only from the extracted document text and cited source chunks.")
     render_extracted_text_preview(chunks)
     for error in errors:
@@ -829,19 +819,21 @@ def main() -> None:
 
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
-            st.markdown(message["content"])
+            st.text(message["content"])
+            if message.get("hits"):
+                render_sources(message["hits"])
 
     if question:
         st.session_state.messages.append({"role": "user", "content": question})
         with st.chat_message("user"):
-            st.markdown(question)
+            st.text(question)
 
         candidate_k = max(top_k * 4, 16)
         hits = hybrid_search(question, vector_store, keyword_index, candidate_k, vector_weight)
         if use_reranker:
             hits, rerank_error = rerank_hits(question, hits, reranker_model, top_k)
             if rerank_error:
-                st.warning(f"Reranker unavailable, using hybrid search order: {rerank_error}")
+                st.warning("Reranker unavailable. Using hybrid search order.")
         else:
             hits = hits[:top_k]
 
@@ -853,10 +845,10 @@ def main() -> None:
             tokenizer_model,
             max_context_tokens,
         )
-        st.session_state.messages.append({"role": "assistant", "content": answer})
+        st.session_state.messages.append({"role": "assistant", "content": answer, "hits": hits})
 
         with st.chat_message("assistant"):
-            st.markdown(answer)
+            st.text(answer)
         render_sources(hits)
 
 

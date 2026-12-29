@@ -1,150 +1,107 @@
-# Multi-Document RAG Chatbot
+# Folio · Multi-Document RAG Chatbot
 
-A Streamlit chatbot that lets users upload multiple documents and ask natural-language questions over their contents. It combines vector search, keyword search, Hugging Face embeddings, and source citations.
+Ask a question across documents, open the cited passage, and keep the conversation for later. The web app includes a local embedding model and works without an API key. The original Python and Streamlit interface remains available for experimenting with heavier retrieval models.
 
-## Features
+## Run the web app
 
-- Upload multiple PDFs, DOCX files, PPT/PPTX files, text files, spreadsheets, HTML, and other document-like files
-- Extract text from all uploaded documents
-- Split large documents into overlapping chunks
-- Use Hugging Face tokenization for token-aware chunking and context limits
-- Generate embeddings with Hugging Face sentence-transformer models
-- Store vectors in FAISS or ChromaDB
-- Run hybrid retrieval with vector similarity plus BM25 keyword search
-- Rerank retrieved chunks with a cross-encoder for better evidence selection
-- Generate answers with a Hugging Face hosted LLM
-- Show citations with source file, page, slide, and chunk references
-- Fall back to retrieved cited passages if hosted LLM generation is unavailable
+Install Node.js 24 and Git. These commands work in PowerShell, macOS and Linux terminals.
 
-## Architecture
-
-```text
-User Uploads Files
-        |
-        v
-Text Extraction
-        |
-        v
-Chunking
-        |
-        v
-Embeddings
-        |
-        v
-FAISS / ChromaDB + BM25
-        |
-        v
-Question
-        |
-        v
-Hybrid Search
-        |
-        v
-Cross-Encoder Reranking
-        |
-        v
-Relevant Chunks
-        |
-        v
-Hugging Face LLM
-        |
-        v
-Answer + Citations
+```sh
+git clone https://github.com/shivashankar-collab/multidocument-RAG-chatbot.git
+cd multidocument-RAG-chatbot
+npm ci
+npm start
 ```
 
-## Tech Stack
+Open [localhost:3000](http://127.0.0.1:3000). The build bundles the model, fonts and document readers from locked npm packages. Reloading or restarting preserves documents and conversations in `data/folio.sqlite`. Stop the server with Ctrl+C.
 
-| Component | Technology |
+1. Select **Try sample documents** or drag files onto the workspace.
+2. Try **Launch dates** or ask “What is the budget for Bengaluru?”
+3. Select a numbered citation to highlight its original text. **View document** lets you search the rest of the indexed passages.
+4. Open **Sources** to narrow the next question. **New chat** keeps the selected files and starts a separate conversation.
+5. Use the download icon to export a conversation and its evidence as plain text.
+
+## How it answers
+
+The browser reads text from PDFs, DOCX, PPTX, XLSX, TXT, Markdown, CSV, TSV, HTML and JSON. It sends named sections to the API. Original files stay in your browser. The server stores extracted passages, compact vectors, file metadata and chats. Removing a source also removes conversations citing it.
+
+The API splits each section into overlapping passages. It embeds them with MinishLab's 256-dimensional potion-base-8M model from `mini-semantic-search`. It combines cosine similarity with BM25 and reranks sentences using semantic similarity and query-term coverage. Follow-up questions can reuse the last question when the selected files are unchanged.
+
+| Answer mode | What happens |
 | --- | --- |
-| Frontend | Streamlit |
-| RAG framework | LangChain |
-| Embeddings | Hugging Face sentence-transformers |
-| Tokenization | Hugging Face Transformers tokenizer |
-| Vector database | FAISS or ChromaDB |
-| Keyword search | BM25 via rank-bm25 |
-| Reranking | sentence-transformers CrossEncoder |
-| LLM | Hugging Face Inference Providers |
-| PDF parsing | LangChain PyPDFLoader / pypdf |
-| DOCX parsing | LangChain Docx2txtLoader / docx2txt |
-| PPTX parsing | python-pptx |
-| PPT parsing | unstructured |
-| Generic extraction fallback | unstructured partition auto |
+| Cited excerpts | Default. Returns matching sentences and evidence links. No model service or API key is needed. |
+| On-device AI | Appears on supported browsers when the browser's LanguageModel API is available. Enabling it may download a model. The browser drafts an answer from retrieved text. |
+| Hugging Face | Optional. Set `HUGGINGFACEHUB_API_TOKEN` on the server, restart, then enable this mode in Settings. It sends the question, relevant previous question and retrieved passages to the provider. Usage may incur charges. |
 
-## Setup
+The AI modes fall back to excerpts when generation fails or citation numbers are invalid. A valid citation number does not guarantee that a claim is correct. Always check important details against the source. The model works best for English. Scanned pages require OCR, which is not included. For complex tables, slide layouts or formulas, check the original file.
 
-Create or activate the virtual environment, then install dependencies:
+## Deployment and privacy
 
-```powershell
-cd C:\Users\Admin\PycharmProjects\PythonProject
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+The hosted edition runs the same web client and retrieval API on a private Worker with a managed D1 database. It obtains the owner ID from the hosting platform's authenticated request. Preview and production databases are separate. The hosted app is deployed independently of pushes to this repository.
+
+The standalone Node server is a **single shared workspace** intended for your machine or a trusted deployment. It binds to loopback by default and ignores identity headers from clients. For persistent container deployment, create a local `.env` from `.env.example` and set a strong unique `FOLIO_PASSWORD`. Keep it out of Git.
+
+```sh
+docker compose up --build -d
+docker compose ps
 ```
 
-Add a Hugging Face token for generated answers:
+Open [localhost:3000](http://127.0.0.1:3000) and sign in as `folio` with that password. Compose uses a named volume for the database. Stop it with `docker compose down`. Use HTTPS and an access-controlled reverse proxy for remote access. All users of the same password see the same workspace. Do not expose the standalone service directly to the internet.
 
-```powershell
-mkdir .streamlit
-copy .streamlit\secrets.toml.example .streamlit\secrets.toml
-notepad .streamlit\secrets.toml
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `HOST` | `127.0.0.1` | Standalone listener. Non-loopback hosts require a password. |
+| `PORT` | `3000` | HTTP port |
+| `DATA_DIR` | `data` | SQLite directory |
+| `FOLIO_PASSWORD` | unset | Optional locally, required in the container |
+| `HUGGINGFACEHUB_API_TOKEN` | unset | Server-only inference token |
+| `HF_MODEL` | `Qwen/Qwen3-8B` | Choose a chat model available to your Hugging Face account |
+
+### Limits
+
+- Up to 30 files per workspace and 20 MiB per input file.
+- Up to 500 sections, 900 passages and 500,000 UTF-8 text bytes per file. A workspace holds up to 4,000,000 text bytes and 5,500 passages. Oversized documents can be split before upload.
+- Up to 100 questions per chat and 2,000 per workspace. Export and remove old conversations to reclaim space.
+- Search scores selected documents in memory. This edition targets personal and small-team document collections. High-volume use would require a dedicated vector index, background ingestion and load testing.
+
+### API and tests
+
+Run `npm test` for the retrieval, storage and HTTP tests. The health endpoint is `GET /api/health`. Mutating requests use an `X-Folio: 1` header, and JSON requests use `Content-Type: application/json`.
+
+| Endpoint | Operation |
+| --- | --- |
+| `GET /api/workspace` | List documents, chat titles and available server generation |
+| `POST /api/documents` | Index a JSON object with a file `name` and `sections` array of `{loc, text}` |
+| `GET /api/documents/:id` | Read indexed text and source locations |
+| `DELETE /api/documents/:id` | Delete a document and chats citing it |
+| `POST /api/chat` | Provide `question`, `scope` (document IDs), and optionally `chat`, `limit` or `useAI` |
+| `GET /api/chats/:id` | Read a conversation and its sources |
+| `DELETE /api/chats/:id` | Delete the conversation |
+| `PATCH /api/turns/:id` | Save a locally generated answer with valid citation references |
+
+## Python and Streamlit
+
+For the lightweight edition, use Python 3.12 in a virtual environment.
+
+```sh
+python -m venv .venv
 ```
 
-Use a fresh token in `.streamlit/secrets.toml`:
+Activate with `.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` in Bash. Then run the following commands.
 
-```toml
-HUGGINGFACEHUB_API_TOKEN = "hf_your_new_token_here"
+```sh
+python -m pip install -r requirements-lite.txt
+python -m unittest discover -s tests -p "test_*.py" -v
+python -m streamlit run main.py
 ```
 
-## Run
+Keyword mode uses BM25 and supports text, PDF, Word, Excel and PowerPoint files in current formats. It keeps uploads and chat history in the Streamlit session. Changing the source set or index settings resets that history.
 
-```powershell
-cd C:\Users\Admin\PycharmProjects\PythonProject
-.\.venv\Scripts\python.exe -m streamlit run main.py
-```
+For local FAISS or ChromaDB search, Hugging Face sentence transformers, token-aware chunking, cross-encoder reranking and optional legacy document extraction, install `requirements.txt` in the virtual environment. These options may need substantial downloads, memory and external system utilities. For hosted generation, set `HUGGINGFACEHUB_API_TOKEN` in the environment or in `.streamlit/secrets.toml` and enable the Hugging Face option. Never commit a real token.
 
-Open the local Streamlit URL shown in the terminal.
+## Further reading
 
-## Recommended Model Settings
-
-Start with:
-
-```text
-Embedding model: sentence-transformers/all-mpnet-base-v2
-Tokenizer model: sentence-transformers/all-mpnet-base-v2
-Reranker model: cross-encoder/ms-marco-MiniLM-L-6-v2
-Hugging Face LLM: Qwen/Qwen3-8B
-Hugging Face provider: nscale
-Vector database: FAISS
-Vector vs keyword weight: 0.65
-Chunk size in tokens: 700
-Chunk overlap in tokens: 100
-Max context tokens: 6000
-```
-
-If the Hugging Face provider does not support your account or region, keep the same app settings and try:
-
-```text
-Hugging Face LLM: meta-llama/Llama-3.1-8B-Instruct
-Hugging Face provider: novita
-```
-
-Meta Llama models may require accepting the model license on Hugging Face first.
-
-## Notes
-
-- FAISS is usually the simplest choice for local demos.
-- ChromaDB is useful when you want a more database-like vector store.
-- For best accuracy, keep reranking enabled. The first run downloads the reranker model.
-- Token-aware chunking helps prevent oversized context and keeps retrieval consistent.
-- PDF, DOCX, and PPTX are examples, not hard limits. Unsupported specialized loaders fall back to `unstructured`.
-- Scanned PDFs and image-only files need OCR before the chatbot can answer from them accurately.
-- For production, move indexing and chat calls into a FastAPI backend and keep Streamlit or React as the frontend.
-
-## Resume-Ready Enhancements
-
-- Multi-user authentication
-- OCR for scanned PDFs
-- Voice-based document Q&A
-- Conversation memory
-- Multi-language support
-- Image extraction from documents
-- Persistent vector indexes per user
-- Agentic RAG workflow with LangGraph
+- [MinishLab potion-base-8M](https://huggingface.co/minishlab/potion-base-8M)
+- [Hugging Face chat completion](https://huggingface.co/docs/inference-providers/tasks/chat-completion)
+- [Chrome Prompt API](https://developer.chrome.com/docs/ai/prompt-api)
+- Build-time third-party notices are served at `/vendor/notices.txt`.

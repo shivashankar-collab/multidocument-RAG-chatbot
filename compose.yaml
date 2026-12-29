@@ -1,0 +1,14 @@
+services:
+  folio:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      FOLIO_PASSWORD: ${FOLIO_PASSWORD:?Set FOLIO_PASSWORD in .env}
+      HUGGINGFACEHUB_API_TOKEN: ${HUGGINGFACEHUB_API_TOKEN:-}
+      HF_MODEL: ${HF_MODEL:-Qwen/Qwen3-8B}
+    volumes:
+      - folio-data:/app/data
+volumes:
+  folio-data:
