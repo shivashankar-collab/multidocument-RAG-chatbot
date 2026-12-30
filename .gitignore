@@ -13,3 +13,6 @@ data/
 .wrangler/
 dist/
 *.log
+
+.next/
+out/

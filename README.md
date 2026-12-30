@@ -1,6 +1,6 @@
 # Folio · Multi-Document RAG Chatbot
 
-Ask a question across documents, open the cited passage, and keep the conversation for later. The web app includes a local embedding model and works without an API key. The original Python and Streamlit interface remains available for experimenting with heavier retrieval models.
+Ask a question across documents, open the cited passage, and keep the conversation for later. The Next.js and Tailwind dashboard includes a local embedding model, live answers, a citation drawer and CSV export. The default mode works without an API key. The original Python and Streamlit interface remains available for experimenting with heavier retrieval models.
 
 ## Run the web app
 
@@ -15,29 +15,36 @@ npm start
 
 Open [localhost:3000](http://127.0.0.1:3000). The build bundles the model, fonts and document readers from locked npm packages. Reloading or restarting preserves documents and conversations in `data/folio.sqlite`. Stop the server with Ctrl+C.
 
-1. Select **Try sample documents** or drag files onto the workspace.
-2. Try **Launch dates** or ask “What is the budget for Bengaluru?”
-3. Select a numbered citation to highlight its original text. **View document** lets you search the rest of the indexed passages.
-4. Open **Sources** to narrow the next question. **New chat** keeps the selected files and starts a separate conversation.
-5. Use the download icon to export a conversation and its evidence as plain text.
+1. Use **Try sample contracts** on the empty dashboard or in Settings. You can also drag several files in together. Each file shows its indexing status, chunk count and, for PDFs, the number of pages.
+2. Ask “Compare the termination clauses in both contracts.” The sample files specify 30 and 60 days of notice. The answer cites the clauses and calculates the difference.
+3. Ask “Summarize that second point in a table.” This selects the second cited item. Use **CSV** to download the table for Google Sheets.
+4. Click a numbered badge to highlight its source and open **View document** to search the extracted text. Select files in the sidebar or **Sources** before sending your next question.
+5. Ask “What is the penalty for late payment?” The sample files omit this detail, so Folio replies “I cannot find this information in the provided documents”.
+6. Select **New chat** to keep the current files and start another conversation. Ctrl or Command + K searches titles. Use the download icon to export a conversation with its evidence.
 
 ## How it answers
 
 The browser reads text from PDFs, DOCX, PPTX, XLSX, TXT, Markdown, CSV, TSV, HTML and JSON. It sends named sections to the API. Original files stay in your browser. The server stores extracted passages, compact vectors, file metadata and chats. Removing a source also removes conversations citing it.
 
-The API splits each section into overlapping passages. It embeds them with MinishLab's 256-dimensional potion-base-8M model from `mini-semantic-search`. It combines cosine similarity with BM25 and reranks sentences using semantic similarity and query-term coverage. Follow-up questions can reuse the last question when the selected files are unchanged.
+The API splits each section into overlapping passages. It embeds them with MinishLab's 256-dimensional potion-base-8M model from `mini-semantic-search`. It combines cosine similarity with BM25 and reranks sentences using semantic similarity and query-term coverage. The server uses the previous question and its cited items to resolve follow-ups within the same chat and file selection. It handles formats and ordinal references with rules. Changing the selection clears that context. A comparison ranks each file separately and shows the top matching passages up to the source limit. A heading lookup collects its body across overlapping chunks. CSV and TSV lookups pair the requested fields with their row labels.
+
+Each new answer includes measured retrieval time, distinct matched chunks and file counts. The term-match percentage is the fraction of normalized query terms found in the cited text and section labels. Synonyms can lower this value. It is omitted for general summaries and reused points. This is a lexical diagnostic. It does not evaluate factual correctness or represent a RAGAS or TruLens score.
 
 | Answer mode | What happens |
 | --- | --- |
-| Cited excerpts | Default. Returns matching sentences and evidence links. No model service or API key is needed. |
-| On-device AI | Appears on supported browsers when the browser's LanguageModel API is available. Enabling it may download a model. The browser drafts an answer from retrieved text. |
-| Hugging Face | Optional. Set `HUGGINGFACEHUB_API_TOKEN` on the server, restart, then enable this mode in Settings. It sends the question, relevant previous question and retrieved passages to the provider. Usage may incur charges. |
+| Cited answers | Default. Streams matching text, section lists and comparison tables. It can compute a difference for two comparable notice periods. Other comparisons show the supporting passages side by side. |
+| On-device AI | Appears on browsers with the LanguageModel API. The browser may download a model. It drafts a response for plain excerpt answers. |
+| Ollama | Set `OLLAMA_BASE_URL` and install the model specified by `OLLAMA_MODEL` on a reachable Ollama server. For local Node use `http://127.0.0.1:11434`. Inside Docker a loopback URL points to the container. |
+| Groq | Configure `GROQ_API_KEY` on the server and optionally specify `GROQ_MODEL`. |
+| Hugging Face | Configure `HUGGINGFACEHUB_API_TOKEN` and optionally `HF_MODEL`. |
 
-The AI modes fall back to excerpts when generation fails or citation numbers are invalid. A valid citation number does not guarantee that a claim is correct. Always check important details against the source. The model works best for English. Scanned pages require OCR, which is not included. For complex tables, slide layouts or formulas, check the original file.
+Restart the server after configuring a provider, then choose it in Settings. When several are configured, Ollama takes priority, followed by Groq and Hugging Face. The selected service receives the question, relevant previous question and retrieved passages. Remote usage may incur charges. Keep keys on the server. Tables and section answers use the structured path in every mode.
+
+For generated prose, the server buffers each claim before release and checks its citation numbers, figures and word overlap. Invalid answers fall back to excerpts. If a query finds no supporting evidence, the response is exactly “I cannot find this information in the provided documents”. Retrieval and citation checks are heuristic. They can miss information or select unrelated passages. Always verify important details. The model works best for English. Scanned pages require separate OCR. For complex tables, slide layouts and formulas, check the original file.
 
 ## Deployment and privacy
 
-The hosted edition runs the same web client and retrieval API on a private Worker with a managed D1 database. It obtains the owner ID from the hosting platform's authenticated request. Preview and production databases are separate. The hosted app is deployed independently of pushes to this repository.
+The hosted edition runs the shared React components through Vinext and the JavaScript retrieval API on a Worker with a managed D1 database. The standalone build uses a Next.js static export and a Node HTTP API with SQLite. Both databases use additive migrations for older documents and chats. The public landing page links to ChatGPT sign-in. Workspace reads and writes use the authenticated user ID supplied by the platform. Preview and production databases are separate. The hosted app is deployed independently of pushes to this repository.
 
 The standalone Node server is a **single shared workspace** intended for your machine or a trusted deployment. It binds to loopback by default and ignores identity headers from clients. For persistent container deployment, create a local `.env` from `.env.example` and set a strong unique `FOLIO_PASSWORD`. Keep it out of Git.
 
@@ -55,6 +62,10 @@ Open [localhost:3000](http://127.0.0.1:3000) and sign in as `folio` with that pa
 | `DATA_DIR` | `data` | SQLite directory |
 | `FOLIO_PASSWORD` | unset | Optional locally, required in the container |
 | `HUGGINGFACEHUB_API_TOKEN` | unset | Server-only inference token |
+| `OLLAMA_BASE_URL` | unset | Trusted server URL without the /v1 suffix |
+| `OLLAMA_MODEL` | `llama3.2` | Installed Ollama model |
+| `GROQ_API_KEY` | unset | Server-side Groq access |
+| `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq chat model |
 | `HF_MODEL` | `Qwen/Qwen3-8B` | Choose a chat model available to your Hugging Face account |
 
 ### Limits
@@ -78,6 +89,10 @@ Run `npm test` for the retrieval, storage and HTTP tests. The health endpoint is
 | `GET /api/chats/:id` | Read a conversation and its sources |
 | `DELETE /api/chats/:id` | Delete the conversation |
 | `PATCH /api/turns/:id` | Save a locally generated answer with valid citation references |
+
+### Streaming protocol
+
+Request `Accept: application/x-ndjson` on `POST /api/chat`. Each line is a JSON event. `meta` contains sources and retrieval metrics, `delta` appends a text fragment, and `done` carries the saved turn. A `reset` clears provisional text before recovery from a provider failure. An `error` ends the request without confirming a saved answer. Clients without this Accept header receive a single JSON turn. Reuse the returned `chat` and the same document IDs for follow-up requests.
 
 ## Python and Streamlit
 

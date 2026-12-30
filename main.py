@@ -640,7 +640,7 @@ def extractive_answer(question: str, hits: list[SearchHit], max_sentences: int =
                 candidates.append((score, citation_number, sentence))
 
     if not candidates:
-        return "The uploaded documents do not contain enough information to answer this."
+        return "I cannot find this information in the provided documents"
 
     selected: list[tuple[int, str]] = []
     seen: set[str] = set()
@@ -698,7 +698,7 @@ Use only the provided context.
 Cite every factual claim with bracketed citation numbers like [1] or [2].
 Do not use outside knowledge.
 Do not guess missing details.
-If the context does not contain enough evidence, say: "The uploaded documents do not contain enough information to answer this."
+If the context does not contain enough evidence, say: "I cannot find this information in the provided documents"
 Keep the answer direct and specific.
 
 Context:

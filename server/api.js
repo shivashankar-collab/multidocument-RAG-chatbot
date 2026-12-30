@@ -1,10 +1,13 @@
 import { headingOnly, sectionSources, sectionAnswer } from "./sections.js";
-import { validGeneration, indexSections, retrieve, respond } from "./rag.js";
+import { indexSections } from "./rag.js";
+import { validGeneration, provider, respond } from "./generation.js";
+import { plan } from "./plan.js";
 
 const idPattern = /^[0-9a-f-]{36}$/;
 const utf8 = new TextEncoder();
 const bytes = (s) => utf8.encode(s).length;
-const metadata = "id,name,created,bytes,count";
+const metadata =
+  "id,name,created,bytes,count,coalesce(units, CASE WHEN lower(name) LIKE '%.pdf' THEN cast(substr(json_extract(passages,'$[#-1].loc'),6) AS integer) END) AS units";
 const json = (data, status = 200) =>
   Response.json(data, {
     status,
@@ -58,7 +61,7 @@ async function parse(request, max) {
   return body;
 }
 async function addDocument(req, stmt, owner) {
-  const { name, sections } = await parse(req, 1100000);
+  const { name, sections, units } = await parse(req, 1100000);
   requireThat(
     typeof name === "string" &&
       name.trim() &&
@@ -114,10 +117,14 @@ async function addDocument(req, stmt, owner) {
     created: Date.now(),
     bytes: size,
     count: passages.length,
+    units:
+      Number.isInteger(units) && units >= sections.length && units <= 500
+        ? units
+        : sections.length,
   };
   const saved = await stmt(
-    "INSERT OR IGNORE INTO documents(id,owner,name,digest,created,bytes,count,passages) " +
-      "SELECT ?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*)<30 AND COALESCE(SUM(bytes),0)+?<=4000000 AND COALESCE(SUM(count),0)+?<=5500 FROM documents WHERE owner=?) RETURNING id",
+    "INSERT OR IGNORE INTO documents(id,owner,name,digest,created,bytes,count,passages,units) " +
+      "SELECT ?,?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*)<30 AND COALESCE(SUM(bytes),0)+?<=4000000 AND COALESCE(SUM(count),0)+?<=5500 FROM documents WHERE owner=?) RETURNING id",
     doc.id,
     owner,
     doc.name,
@@ -126,6 +133,7 @@ async function addDocument(req, stmt, owner) {
     size,
     doc.count,
     serialized,
+    doc.units,
     size,
     doc.count,
     owner,
@@ -163,11 +171,12 @@ async function ask(req, stmt, owner, env) {
   const prior =
     chat &&
     (await stmt(
-      "SELECT question,scope FROM turns WHERE owner=? AND chat=? ORDER BY created DESC LIMIT 1",
+      "SELECT question,scope,mode,sources FROM turns WHERE owner=? AND chat=? ORDER BY created DESC,id DESC LIMIT 1",
       owner,
       chat,
     ).first());
   requireThat(!chat || prior, 404, "This chat was removed. Start a new chat.");
+  const start = Date.now();
   const { results } = await stmt(
     "SELECT id,name,passages FROM documents WHERE owner=? AND id IN (SELECT value FROM json_each(?)) ORDER BY created,id",
     owner,
@@ -179,58 +188,119 @@ async function ask(req, stmt, owner, env) {
     "A selected document is missing. Reload your workspace.",
   );
   for (const d of results) d.passages = JSON.parse(d.passages);
-  const previous = prior && prior.scope === ids ? prior.question : "";
-  const sources = retrieve(
+  const same =
+    prior &&
+    JSON.parse(prior.scope).sort().join() === JSON.parse(ids).sort().join();
+  const context = same ? (await presentHistory([prior], stmt, owner))[0] : null;
+  const result = plan(
     results,
     question.trim(),
-    previous,
+    context,
     Number.isInteger(limit) ? Math.min(8, Math.max(limit, 1)) : 5,
   );
-  const reply = await respond(
-    sources,
-    question.trim(),
-    previous,
-    env,
-    useAI === true,
-  );
-  const turn = {
-    id: crypto.randomUUID(),
-    chat: current,
-    created: Date.now(),
-    question: question.trim(),
-    scope: JSON.parse(ids),
-    sources,
-    ...reply,
+  const { sources, previous, matched, files, searched } = result;
+  const metrics = {
+    retrievalMs: Date.now() - start,
+    matched,
+    termMatch: result.termMatch,
+    files,
+    searched,
+    context: Boolean(previous),
   };
-  // Recheck ownership and existence atomically after a potentially slow generation.
-  const saved = await stmt(
-    "INSERT INTO turns(id,owner,chat,created,question,answer,sources,scope,mode) SELECT ?,?,?,?,?,?,?,?,? " +
-      "WHERE (SELECT COUNT(*) FROM documents WHERE owner=? AND id IN (SELECT value FROM json_each(?)))=? " +
-      "AND (SELECT COUNT(*) FROM turns WHERE owner=? AND chat=?) BETWEEN ? AND 99 " +
-      "AND (SELECT COUNT(*) FROM turns WHERE owner=?)<2000 RETURNING id",
-    turn.id,
-    owner,
-    current,
-    turn.created,
-    turn.question,
-    turn.answer,
-    JSON.stringify(sources),
-    ids,
-    turn.mode,
-    owner,
-    ids,
-    results.length,
-    owner,
-    current,
-    chat ? 1 : 0,
-    owner,
-  ).first();
-  requireThat(
-    saved,
-    409,
-    "The workspace changed or chat storage is full. Refresh or start a new chat.",
-  );
-  return json(turn, 201);
+  const finish = async (send) => {
+    send?.({ type: "meta", sources, metrics });
+    const reply = await respond(
+      sources,
+      question.trim(),
+      previous,
+      env,
+      useAI === true,
+      fetch,
+      {
+        ...result,
+        emit: send ? (text) => send({ type: "delta", text }) : undefined,
+        reset: () => send?.({ type: "reset" }),
+      },
+    );
+    if (reply.mode === "unanswered") sources.length = 0;
+    metrics.totalMs = Date.now() - start;
+    const turn = {
+      id: crypto.randomUUID(),
+      chat: current,
+      created: Date.now(),
+      question: question.trim(),
+      scope: JSON.parse(ids),
+      sources,
+      metrics,
+      ...reply,
+    };
+    // Recheck ownership and existence atomically after a potentially slow generation.
+    const saved = await stmt(
+      "INSERT INTO turns(id,owner,chat,created,question,answer,sources,scope,mode,metrics) SELECT ?,?,?,?,?,?,?,?,?,? " +
+        "WHERE (SELECT COUNT(*) FROM documents WHERE owner=? AND id IN (SELECT value FROM json_each(?)))=? " +
+        "AND (SELECT COUNT(*) FROM turns WHERE owner=? AND chat=?) BETWEEN ? AND 99 " +
+        "AND (SELECT COUNT(*) FROM turns WHERE owner=?)<2000 RETURNING id",
+      turn.id,
+      owner,
+      current,
+      turn.created,
+      turn.question,
+      turn.answer,
+      JSON.stringify(sources),
+      ids,
+      turn.mode,
+      JSON.stringify(metrics),
+      owner,
+      ids,
+      results.length,
+      owner,
+      current,
+      chat ? 1 : 0,
+      owner,
+    ).first();
+    requireThat(
+      saved,
+      409,
+      "The workspace changed or chat storage is full. Refresh or start a new chat.",
+    );
+    return turn;
+  };
+  if (!req.headers.get("accept")?.includes("application/x-ndjson"))
+    return json(await finish(), 201);
+  let closed = false;
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (event) => {
+        if (!closed)
+          controller.enqueue(utf8.encode(JSON.stringify(event) + "\n"));
+      };
+      try {
+        const turn = await finish(send);
+        send({ type: "done", turn });
+      } catch (e) {
+        send({
+          type: "error",
+          error:
+            e instanceof Problem
+              ? e.message
+              : "Answer could not be saved. Please retry.",
+        });
+      } finally {
+        if (!closed) controller.close();
+      }
+    },
+    cancel() {
+      closed = true;
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "cache-control": "private, no-store, no-transform",
+      "x-content-type-options": "nosniff",
+      "x-accel-buffering": "no",
+    },
+  });
 }
 
 // Repair the old heading-only display on read without changing stored turns.
@@ -238,6 +308,7 @@ async function ask(req, stmt, owner, env) {
 async function presentHistory(rows, stmt, owner) {
   const turns = rows.map((t) => ({
     ...t,
+    metrics: t.metrics ? JSON.parse(t.metrics) : null,
     scope: JSON.parse(t.scope),
     sources: JSON.parse(t.sources),
   }));
@@ -310,7 +381,8 @@ export async function api(req, env, owner) {
       return json({
         documents: documents.results,
         chats: chats.results,
-        generation: Boolean(env.HUGGINGFACEHUB_API_TOKEN),
+        generation: Boolean(provider(env)),
+        provider: provider(env)?.name,
       });
     }
     if (pathname === "/api/documents" && method === "POST")
@@ -328,7 +400,7 @@ export async function api(req, env, owner) {
       ).first();
       requireThat(turn, 404, "Turn not available.");
       requireThat(
-        validGeneration(answer, JSON.parse(turn.sources).length),
+        validGeneration(answer, JSON.parse(turn.sources)),
         422,
         "Missing or invalid citations.",
       );
@@ -374,7 +446,7 @@ export async function api(req, env, owner) {
     }
     if (kind === "chats" && method === "GET") {
       const { results } = await stmt(
-        "SELECT id,chat,created,question,answer,sources,scope,mode FROM turns WHERE owner=? AND chat=? ORDER BY created,id",
+        "SELECT id,chat,created,question,answer,sources,scope,mode,metrics FROM turns WHERE owner=? AND chat=? ORDER BY created,id",
         owner,
         id,
       ).all();

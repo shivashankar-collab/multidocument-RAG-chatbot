@@ -11,3 +11,8 @@ public/vendor/
 server/model.bundle.js
 !tests/
 !tests/*.test.js
+
+!app/
+!app/**
+!next.config.mjs
+!postcss.config.mjs

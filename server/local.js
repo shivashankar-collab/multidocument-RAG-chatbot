@@ -1,4 +1,6 @@
 import { createServer } from "node:http";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { timingSafeEqual, createHash } from "node:crypto";
 import { readFile, mkdir } from "node:fs/promises";
 import { extname, resolve } from "node:path";
@@ -13,13 +15,23 @@ const password = env.FOLIO_PASSWORD;
 const digest = (s) => createHash("sha256").update(s).digest();
 if (!password && !["127.0.0.1", "localhost", "::1"].includes(host))
   throw Error("Set FOLIO_PASSWORD for a non-loopback server.");
-const root = fileURLToPath(new URL("../public/", import.meta.url));
+const root = fileURLToPath(new URL("../out/", import.meta.url));
+// Restrict inline JavaScript to Next's fixed bootstrap scripts.
+const html = await readFile(resolve(root, "index.html"), "utf8");
+const hashes = Array.from(
+  html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi),
+  ([, body]) => "'sha256-" + digest(body).toString("base64") + "'",
+).join(" ");
 const data = env.DATA_DIR || "data";
 await mkdir(data, { recursive: true });
 const runtime = {
   DB: database(resolve(data, "folio.sqlite")),
   HUGGINGFACEHUB_API_TOKEN: env.HUGGINGFACEHUB_API_TOKEN,
   HF_MODEL: env.HF_MODEL,
+  GROQ_API_KEY: env.GROQ_API_KEY,
+  GROQ_MODEL: env.GROQ_MODEL,
+  OLLAMA_BASE_URL: env.OLLAMA_BASE_URL,
+  OLLAMA_MODEL: env.OLLAMA_MODEL,
 };
 const mime = {
   ".css": "text/css",
@@ -59,7 +71,9 @@ const server = createServer(async (req, res) => {
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; worker-src 'self' blob:; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+      "default-src 'self'; script-src 'self' " +
+        hashes +
+        "; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; worker-src 'self' blob:; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
     );
     if (url.pathname.startsWith("/api/")) {
       const opts = { method: req.method, headers: req.headers };
@@ -67,7 +81,7 @@ const server = createServer(async (req, res) => {
         Object.assign(opts, { body: req, duplex: "half" });
       const response = await api(new Request(url, opts), runtime, "local");
       res.writeHead(response.status, Object.fromEntries(response.headers));
-      return res.end(Buffer.from(await response.arrayBuffer()));
+      return await pipeline(Readable.fromWeb(response.body), res);
     }
     const file = resolve(
       root,
@@ -88,6 +102,10 @@ const server = createServer(async (req, res) => {
     });
     res.end(body);
   } catch (error) {
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
     res.writeHead(error.code === "ENOENT" ? 404 : 400);
     res.end("Request unavailable");
   }

@@ -3,6 +3,8 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY scripts ./scripts
+COPY app ./app
+COPY next.config.mjs postcss.config.mjs ./
 COPY public ./public
 COPY server ./server
 COPY tests ./tests
@@ -10,7 +12,7 @@ RUN npm test
 
 FROM node:24-bookworm-slim
 WORKDIR /app
-COPY --from=build /app/public ./public
+COPY --from=build /app/out ./out
 COPY --from=build /app/server ./server
 COPY --from=build /app/package.json ./
 RUN mkdir -p /app/data && chown node:node /app/data

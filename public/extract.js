@@ -130,7 +130,9 @@ export async function extract(file, report = () => {}) {
   let sections;
   if (ext === "pdf") sections = await pdf(data, report);
   else if (["docx", "pptx", "xlsx"].includes(ext)) sections = office(data, ext);
-  else if (["txt", "md", "csv", "tsv", "html", "htm", "json"].includes(ext)) {
+  else if (
+    ["txt", "md", "markdown", "csv", "tsv", "html", "htm", "json"].includes(ext)
+  ) {
     if (data.length > 1500000) fail("Split this text file into smaller parts.");
     let text = new TextDecoder(
       data[0] === 255 && data[1] === 254
@@ -167,5 +169,7 @@ export async function extract(file, report = () => {}) {
         (sections.length - usable.length) +
         " empty pages or sections.",
     );
-  return { name: file.name, sections: usable };
+  return { name: file.name, sections: usable, units: sections.length };
 }
+
+if (typeof window !== "undefined") window.folioExtract = extract;

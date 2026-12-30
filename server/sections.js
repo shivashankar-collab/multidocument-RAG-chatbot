@@ -15,7 +15,7 @@ const normal = (s) =>
 const topic = (s) =>
   normal(s)
     .replace(
-      /\b(?:what|which|who|is|are|does|did|do|the|a|an|this|these|there|included|include|mentioned|given|found|used|shown|listed|list|display|extract|identify|give|provide|tell|me|please|show|my|his|her|their|your|on|in|from|for|of|to|all|about|here|can|you|section|sections|candidate|s|person|doc|document|documents|file|files|pdf|resume|cv|contain|contains|have|has|summarize|summarise)\b/g,
+      /\b(?:what|which|who|both|each|and|across|is|are|does|did|do|the|a|an|this|these|there|included|include|mentioned|given|found|used|shown|listed|list|display|extract|identify|give|provide|tell|me|please|show|my|his|her|their|your|on|in|from|for|of|to|all|about|here|can|you|section|sections|candidate|s|person|doc|document|documents|file|files|pdf|resume|cv|contain|contains|have|has|summarize|summarise)\b/g,
       " ",
     )
     .replace(/\s+/g, " ")
@@ -58,12 +58,22 @@ const equivalents = [
     "selected projects",
     "key projects",
   ],
+  ["languages", "programming languages", "coding languages"],
+  ["termination", "termination clause", "termination terms"],
+  ["notice period", "notice"],
+  ["payment", "payment terms"],
   ["certifications", "certificates", "licenses and certifications"],
   ["professional summary", "career summary", "profile summary"],
   ["tools and technologies", "technologies and tools"],
 ];
 const titles = new Set([
   ...equivalents.flat(),
+  "renewal",
+  "confidentiality",
+  "governing law",
+  "liability",
+  "duration",
+  "cancellation",
   "summary",
   "overview",
   "objective",
@@ -118,7 +128,7 @@ function joinWindows(before, after) {
   }
   return before + "\n" + after;
 }
-function windows(passages) {
+export function windows(passages) {
   const groups = [];
   for (const p of passages) {
     const last = groups.at(-1);

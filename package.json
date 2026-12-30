@@ -4,9 +4,11 @@
   "private": true,
   "description": "Multi-document retrieval with persistent sources and verifiable answers",
   "type": "module",
-  "engines": {"node": ">=24"},
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.mjs && next build --webpack",
     "prestart": "npm run build",
     "start": "node --env-file-if-exists=.env server/local.js",
     "pretest": "npm run build",
@@ -15,10 +17,15 @@
   "dependencies": {
     "@fontsource-variable/dm-sans": "6.0.1",
     "@fontsource-variable/lora": "6.0.1",
+    "@tailwindcss/postcss": "4.2.1",
     "esbuild": "0.27.3",
     "fflate": "0.8.4",
-    "lucide": "1.8.0",
+    "lucide-react": "1.31.0",
     "mini-semantic-search": "0.3.0",
-    "pdfjs-dist": "5.6.205"
+    "next": "16.3.4",
+    "pdfjs-dist": "5.6.205",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "tailwindcss": "4.2.1"
   }
 }

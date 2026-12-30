@@ -20,7 +20,7 @@ for (const [font, style] of [
 const licenses = [
   "mini-semantic-search",
   "pdfjs-dist",
-  "lucide",
+  "lucide-react",
   "fflate",
   "@fontsource-variable/dm-sans",
   "@fontsource-variable/lora",
@@ -47,14 +47,6 @@ const compile = (contents, outfile, opts = {}) =>
     ...opts,
   });
 await compile('export {unzipSync} from "fflate";', vendor + "/zip.js");
-const names =
-  "PanelLeft Plus Library Search MessageSquareText BookOpen Settings2 Paperclip Upload CloudUpload Trash2 Moon Sun CircleHelp Check CheckCheck X FileText FileSpreadsheet Presentation Files Copy Download ChevronDown ChevronRight SendHorizontal Sparkles MessagesSquare ListChecks Columns2 RotateCw AlertCircle ExternalLink SquarePen Ellipsis Menu ArrowUpRight BookMarked LoaderCircle FolderOpen TextSearch ScrollText Database ShieldCheck PanelRight FilePlus2 Minus Keyboard CheckSquare Square RefreshCcw".split(
-    " ",
-  );
-await compile(
-  "export {createElement," + names.join(",") + '} from "lucide";',
-  vendor + "/icons.js",
-);
 // Embed the pinned weights in the server artifact for both Node and edge isolates.
 // Defer unpacking until the first document is indexed.
 await compile(
