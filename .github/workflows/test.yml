@@ -16,6 +16,7 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm test
+      - run: npm run build:pages
       - run: docker build -t folio:test .
   streamlit:
     runs-on: ubuntu-latest

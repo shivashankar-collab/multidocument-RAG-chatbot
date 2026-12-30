@@ -2,6 +2,16 @@
 
 Ask a question across documents, open the cited passage, and keep the conversation for later. The Next.js and Tailwind dashboard includes a local embedding model, live answers, a citation drawer and CSV export. The default mode works without an API key. The original Python and Streamlit interface remains available for experimenting with heavier retrieval models.
 
+## Open the GitHub Pages edition
+
+[Launch Folio](https://shivashankar-collab.github.io/multidocument-RAG-chatbot/)
+
+This edition runs entirely in the browser. No sign-in or API key is required. Choose **Try sample contracts** or drag in your own files. Use the checkboxes to choose the documents for each question. The retrieval engine and SQLite run in a web worker. The browser persists the index and conversations in IndexedDB. The static host serves the code and assets only.
+
+Documents and chats are separate from the account-based deployment. They stay in the current browser profile on this origin. Anyone sharing that profile can open them, and clearing site data removes them. Export important answers before clearing storage. Other projects hosted on the same origin share the browser security boundary. Use a dedicated origin for sensitive documents. Hosted model integrations require the server edition.
+
+To build the portable version, run `npm ci` and `npm run build:pages` with Node.js 24. Serve `dist/pages` over HTTPS or on localhost. Relative asset paths support a repository subdirectory. GitHub Pages publishes the root of the `gh-pages` branch. To update it, publish only the generated contents of `dist/pages`, including `.nojekyll`, to that branch. Keep source files on `main`.
+
 ## Run the web app
 
 Install Node.js 24 and Git. These commands work in PowerShell, macOS and Linux terminals.
@@ -44,7 +54,7 @@ For generated prose, the server buffers each claim before release and checks its
 
 ## Deployment and privacy
 
-The hosted edition runs the shared React components through Vinext and the JavaScript retrieval API on a Worker with a managed D1 database. The standalone build uses a Next.js static export and a Node HTTP API with SQLite. Both databases use additive migrations for older documents and chats. The public landing page links to ChatGPT sign-in. Workspace reads and writes use the authenticated user ID supplied by the platform. Preview and production databases are separate. The hosted app is deployed independently of pushes to this repository.
+The account-based edition runs the shared React components through Vinext and the JavaScript retrieval API on a Worker with a managed D1 database. The standalone build uses a Next.js static export and a Node HTTP API with SQLite. Both databases use additive migrations for older documents and chats. The public landing page links to ChatGPT sign-in. Workspace reads and writes use the authenticated user ID supplied by the platform. Preview and production databases are separate. The hosted app is deployed independently of pushes to this repository.
 
 The standalone Node server is a **single shared workspace** intended for your machine or a trusted deployment. It binds to loopback by default and ignores identity headers from clients. For persistent container deployment, create a local `.env` from `.env.example` and set a strong unique `FOLIO_PASSWORD`. Keep it out of Git.
 

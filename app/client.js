@@ -1,5 +1,6 @@
+import { request } from "./transport.js";
 export async function call(path, data, method, stream = false) {
-  const res = await fetch("/api/" + path, {
+  const res = await request("/api/" + path, {
     method: method || (data ? "POST" : "GET"),
     headers: {
       "X-Folio": "1",

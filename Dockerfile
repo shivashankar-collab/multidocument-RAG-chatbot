@@ -3,6 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY scripts ./scripts
+COPY portable/database.js ./portable/database.js
 COPY app ./app
 COPY next.config.mjs postcss.config.mjs ./
 COPY public ./public

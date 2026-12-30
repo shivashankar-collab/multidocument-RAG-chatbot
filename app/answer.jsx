@@ -144,7 +144,7 @@ export function Answer({ turn: t, open, ask, busy, notify }) {
     <article className="turn">
       <div className="question">{t.question}</div>
       <div className="byline">
-        <img src="/favicon.svg" alt="" width={28} height={28} />
+        <img src="./favicon.svg" alt="" width={28} height={28} />
         Folio
         <span className="sub">
           {isDraft

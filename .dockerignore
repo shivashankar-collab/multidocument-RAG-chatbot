@@ -16,3 +16,6 @@ server/model.bundle.js
 !app/**
 !next.config.mjs
 !postcss.config.mjs
+
+!portable/
+!portable/database.js

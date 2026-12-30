@@ -1,4 +1,5 @@
 "use client";
+import { browserOnly } from "./transport.js";
 import { useState, useRef, useEffect } from "react";
 import {
   Send,
@@ -294,7 +295,7 @@ export default function Page() {
         await new Promise((resolve, reject) => {
           const reader = document.createElement("script");
           reader.type = "module";
-          reader.src = "/extract.js";
+          reader.src = "./extract.js";
           reader.onload = resolve;
           reader.onerror = () =>
             reject(
@@ -618,7 +619,7 @@ export default function Page() {
       )}
       <aside>
         <div className="brand">
-          <img src="/favicon.svg" alt="" width={34} height={34} /> Folio
+          <img src="./favicon.svg" alt="" width={34} height={34} /> Folio
           <Tool
             label="Hide sidebar"
             onClick={() => {
@@ -728,7 +729,7 @@ export default function Page() {
         {!started ? (
           <div className="welcome">
             <div className="intro">
-              <img src="/folio.svg" alt="" className="art" />
+              <img src="./folio.svg" alt="" className="art" />
               <h1>
                 Chat with your <i>documents</i>
               </h1>
@@ -830,7 +831,7 @@ export default function Page() {
         {!started && (
           <div className="privacy">
             <ShieldCheck />
-            Original files stay in your browser
+            {browserOnly ? "Documents and chats are saved in this browser only" : "Original files stay in your browser"}
           </div>
         )}
         {toast && (
@@ -964,6 +965,7 @@ export default function Page() {
                   ))}
                 </select>
               </label>
+              {browserOnly && <p>This workspace is stored in this browser profile. Anyone using the same profile can open it. Clearing site data removes your files and chats. Use the download button to keep a copy of important answers.</p>}
               <h3>Retrieval metrics</h3>
               <p>
                 Term match measures the share of query keywords in the evidence.
